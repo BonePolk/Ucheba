@@ -14,7 +14,7 @@ from common.file_tools import FILE_NAMES, LIBRARY_NAMES
 
 
 EVENT = {'id': '', 'title': 'Fixture event', 'summary': 'Fixture', 'task_id': None,
-         'date': '2026-11-11', 'start': '10:00', 'end': '11:00', 'kind': 'busy',
+         'date': '2026-11-11', 'start': '10:00', 'end': '11:00', 'kind': 'busy', 'color': None,
          'repeat_unit': 'none', 'repeat_interval': 1, 'repeat_count': None,
          'week_pattern': 'all', 'parity_anchor': None}
 
@@ -128,7 +128,9 @@ class StrausTools(unittest.IsolatedAsyncioTestCase):
             'read_file': {'source_task_id': 1, 'file_id': 'fixture'},
             'view_pdf_page': {'source_task_id': 1, 'file_id': 'fixture', 'page': 1}, 'read_download': {'file_id': 'fixture', 'page': 1},
             'python_binary': {'file_id': 'fixture', 'mode': 'hex', 'format': '', 'member': '', 'offset': 0},
-            'calendar_save_events': {'events': [EVENT]}, 'calendar_remove_events': {'ids': ['existing']},
+            'calendar_save_events': {'events': [EVENT]},
+            'calendar_set_colors': {'updates': [{'id': 'existing', 'color': '#a84444'}]},
+            'calendar_remove_events': {'ids': ['existing']},
             'calendar_timezone': {'timezone': 'Europe/Moscow'},
             'calendar_finish': {'status': 'unchanged', 'reason': 'Already matches'},
         }
@@ -136,9 +138,9 @@ class StrausTools(unittest.IsolatedAsyncioTestCase):
         for name, args in arguments.items():
             with self.subTest(tool=name):
                 calendar = None
-                if name == 'calendar_remove_events':
+                if name in ('calendar_remove_events', 'calendar_set_colors'):
                     calendar = {'events': [EVENT | {'id': 'existing'}], 'timezone': 'UTC'}
-                changed = name in ('calendar_save_events', 'calendar_remove_events', 'calendar_timezone')
+                changed = name in ('calendar_save_events', 'calendar_set_colors', 'calendar_remove_events', 'calendar_timezone')
                 calls = [(name, args)]
                 if name != 'calendar_finish':
                     calls.append(('calendar_finish', {'status': 'changed' if changed else 'unchanged', 'reason': 'Fixture result'}))
@@ -171,6 +173,33 @@ class StrausTools(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(remote.call_args_list[-1].args[0], '/files')
         self.assertEqual(remote.call_args_list[-1].args[1]['action'], 'save_download')
+
+    async def test_set_colors_updates_and_resets_event_color(self):
+        base = EVENT | {'id': 'ev1', 'title': 'Математика', 'color': None}
+        result, _, mcp_replies = await self.execute([
+            ('calendar_set_colors', {'updates': [{'id': 'ev1', 'color': 'not-a-color'}]}),
+            ('calendar_set_colors', {'updates': [{'id': 'ev1', 'color': '#A84444'}]}),
+            ('calendar_finish', {'status': 'changed', 'reason': 'Покрашена пара'}),
+        ], calendar={'events': [base], 'timezone': 'UTC'})
+        self.assertIn('error', json.loads(mcp_replies[0]['content'][0]['text']))
+        self.assertEqual(result['status'], 'changed')
+        self.assertEqual(result['calendar']['events'][0]['color'], '#a84444')
+        self.assertEqual(result['calendar']['events'][0]['title'], 'Математика')
+
+        reset_result, _, _ = await self.execute([
+            ('calendar_set_colors', {'updates': [{'id': 'ev1', 'color': None}]}),
+            ('calendar_finish', {'status': 'changed', 'reason': 'Сброшен цвет'}),
+        ], calendar={'events': [base | {'color': '#a84444'}], 'timezone': 'UTC'})
+        self.assertEqual(reset_result['status'], 'changed')
+        self.assertIsNone(reset_result['calendar']['events'][0]['color'])
+
+    async def test_save_events_accepts_custom_color(self):
+        result, _, _ = await self.execute([
+            ('calendar_save_events', {'events': [EVENT | {'color': '#2F7F8F'}]}),
+            ('calendar_finish', {'status': 'changed', 'reason': 'Добавлено событие с цветом'}),
+        ])
+        self.assertEqual(result['status'], 'changed')
+        self.assertEqual(result['calendar']['events'][0]['color'], '#2f7f8f')
 
     async def test_no_javascript_tool(self):
         self.assertNotIn('browser_javascript', {item['name'] for item in agent.TOOLS})

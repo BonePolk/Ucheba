@@ -373,7 +373,7 @@ class FourAgentsE2ETests(unittest.IsolatedAsyncioTestCase):
                     elif step == 2:
                         yield {'candidates': [{'content': {'parts': [{'functionCall': {'name': 'mcp__ucheba__calendar_save_events', 'args': {'events': [{
                             'id': '', 'title': 'Пара математика', 'summary': 'Ауд. 101', 'task_id': None,
-                            'date': '2026-11-24', 'start': '10:00', 'end': '11:30', 'kind': 'busy',
+                            'date': '2026-11-24', 'start': '10:00', 'end': '11:30', 'kind': 'busy', 'color': None,
                             'repeat_unit': 'none', 'repeat_interval': 1, 'repeat_count': None,
                             'week_pattern': 'all', 'parity_anchor': None,
                         }]}, 'id': 's2'}}]}, 'finishReason': 'STOP'}]}

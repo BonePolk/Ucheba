@@ -47,6 +47,7 @@ class _StrausEventInput(BaseModel):
     start: str
     end: str
     kind: Literal['task', 'busy', 'sleep', 'meal', 'break', 'work']
+    color: str | None
     repeat_unit: Literal['none', 'day', 'week', 'month']
     repeat_interval: int
     repeat_count: int | None
@@ -95,6 +96,25 @@ def _make_straus_tools() -> list[dict]:
             'description': 'Добавить или изменить события.',
             'parameters': _StrausSaveEvents.model_json_schema(),
         },
+        _t(
+            'calendar_set_colors',
+            'Изменить цвет событий.',
+            {
+                'updates': {
+                    'type': 'array',
+                    'items': {
+                        'type': 'object',
+                        'properties': {
+                            'id': {'type': 'string'},
+                            'color': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
+                        },
+                        'required': ['id', 'color'],
+                        'additionalProperties': False,
+                    },
+                }
+            },
+            ['updates'],
+        ),
         _t('calendar_remove_events', 'Удалить события.', {'ids': {'type': 'array', 'items': {'type': 'string'}}}, ['ids']),
         _t('calendar_timezone', 'Изменить часовой пояс.', {'timezone': {'type': 'string'}}, ['timezone']),
     ]

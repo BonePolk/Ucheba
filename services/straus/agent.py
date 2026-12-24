@@ -19,6 +19,7 @@ from common.codex_harness import (
 )
 """Straus исследует источники и редактирует календарь инструментами."""
 import json
+import re
 from datetime import datetime
 from typing import Literal
 from uuid import uuid4
@@ -33,6 +34,22 @@ from common.calendar import CalendarConfig, CalendarEvent
 from common.progress import Progress, NOTE_TOOL, NOTE_INSTRUCTION
 
 
+HEX_COLOR_RE = re.compile(r'^#[0-9a-f]{6}$')
+
+
+def _validate_color(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError('Цвет должен быть строкой #RRGGBB или null')
+    trimmed = value.strip().lower()
+    if not trimmed:
+        return None
+    if not HEX_COLOR_RE.match(trimmed):
+        raise ValueError('Цвет должен быть в формате #RRGGBB (например #326b94) или null для цвета по типу')
+    return trimmed
+
+
 class EventInput(BaseModel):
     model_config = {'extra': 'forbid'}
     id: str
@@ -43,6 +60,7 @@ class EventInput(BaseModel):
     start: str
     end: str
     kind: Literal['task', 'busy', 'sleep', 'meal', 'break', 'work']
+    color: str | None
     repeat_unit: Literal['none', 'day', 'week', 'month']
     repeat_interval: int
     repeat_count: int | None
@@ -53,6 +71,17 @@ class EventInput(BaseModel):
 class SaveEvents(BaseModel):
     model_config = {'extra': 'forbid'}
     events: list[EventInput]
+
+
+class EventColorUpdate(BaseModel):
+    model_config = {'extra': 'forbid'}
+    id: str
+    color: str | None
+
+
+class SetEventColors(BaseModel):
+    model_config = {'extra': 'forbid'}
+    updates: list[EventColorUpdate]
 
 
 
@@ -69,8 +98,13 @@ TOOLS = [QUESTION_TOOL,
           'reason': {'type': 'string'}}, ['status', 'reason']),
     tool('calendar_list', 'Прочитать текущие события календаря и часовой пояс.', {}, []),
     {'type': 'function', 'name': 'calendar_save_events', 'strict': True,
-     'description': 'Добавить или изменить события. Для нового id пустой, для изменения сохрани существующий id. Можно передать несколько событий. Возвращает ID; пока это рабочая копия, которая сохранится после завершения команды.',
+     'description': 'Добавить или изменить события. Для нового id пустой, для изменения сохрани существующий id. color — #RRGGBB (например #326b94) или null (цвет по типу). Можно передать несколько событий. Возвращает ID; пока это рабочая копия, которая сохранится после завершения команды.',
      'parameters': SaveEvents.model_json_schema()},
+    tool('calendar_set_colors', 'Изменить или сбросить цвет у существующих событий или серий по ID, не меняя время и остальные поля. Передай color в формате #RRGGBB (например #a84444) или null, чтобы вернуть цвет по типу события.',
+         {'updates': {'type': 'array', 'items': {'type': 'object', 'properties': {
+             'id': {'type': 'string'},
+             'color': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
+         }, 'required': ['id', 'color'], 'additionalProperties': False}}}, ['updates']),
     tool('calendar_remove_events', 'Удалить указанные события или серии из рабочей копии календаря.',
          {'ids': {'type': 'array', 'items': {'type': 'string'}}}, ['ids']),
     tool('calendar_timezone', 'Изменить часовой пояс календаря, например Europe/Moscow.',
@@ -94,6 +128,17 @@ parity_anchor — понедельник первой нечётной неде�
 Редактируется вся серия. Даты YYYY-MM-DD. Месяц с меньшим числом
 дней использует последний день. Рабочее время — kind=work; сон, еда, отдых и занятость
 задаются отдельными событиями. Для kind=task выбери task_id из tasks, для остальных null.
+У каждого события есть необязательный цвет панельки color: строка #RRGGBB (например #326b94)
+или null (стандартный цвет по типу события kind). Можно задавать color сразу при создании
+в calendar_save_events; при редактировании существующего события через calendar_save_events
+сохраняй его текущий color из calendar_list, если владелец не просил менять цвет.
+Если нужно изменить или сбросить только цвета у существующих событий/серий, используй
+calendar_set_colors — он обновляет цвет по ID, не затрагивая даты, время и повторения.
+Если владелец просит раскрасить события без конкретных HEX-кодов, опирайся на палитру
+календаря для тёмной темы: фиолетовый #7f49b4, синий #326b94, бирюзовый #2f7f8f,
+изумрудный #367567, зелёный #4d7c42, охра #8a6737, оранжевый #b56a2b, красный #a84444,
+малиновый #a14674, индиго #5c5899, грифельный #42465d, серый #5a5a5a; по запросу владельца
+допустим любой валидный #RRGGBB.
 Не изменяй сами задачи, их названия или состояние. Не выдумывай неизвестные факты.
 Не удаляй события, не относящиеся к поручению. Если нужны сведения из ЛК, сначала
 посмотри browser_sites, сам выбери ЛК и войди через browser_login. При неудаче
@@ -125,7 +170,7 @@ elements для browser_click и browser_type; если ID устарел, об�
 Если не хватает существенного условия (например, группы), сообщи через agent_note,
 задай короткий вопрос и не меняй неподтверждённые события. Публично поясняй действия и препятствия через agent_note; это не замена работе.
 Завершай поручение только инструментом calendar_finish. Если поручение просит изменить
-календарь и данные найдены, сначала вызови calendar_save_events/remove_events/timezone.
+календарь и данные найдены, сначала вызови calendar_save_events/set_colors/remove_events/timezone.
 Чтение страниц само по себе не выполняет поручение. changed допустим только при
 реальных изменениях; unchanged — если исходный календарь уже соответствует просьбе,
 объясни почему. Если сведения не найдены, неоднозначны или вход недоступен, используй
@@ -144,6 +189,7 @@ def edit_calendar(name, args, config, task_ids):
         ids = []
         for item in saved.events:
             values = item.model_dump()
+            values['color'] = _validate_color(values['color'])
             event_id = values['id'] or uuid4().hex
             if values['id'] and event_id not in updated:
                 raise ValueError('Для нового события передай пустой id; существующий id должен быть из calendar_list')
@@ -155,6 +201,21 @@ def edit_calendar(name, args, config, task_ids):
             ids.append(event_id)
         config.events = list(updated.values())
         return {'saved_ids': ids}
+    if name == 'calendar_set_colors':
+        payload = SetEventColors.model_validate(args)
+        if not payload.updates:
+            raise ValueError('Передай хотя бы одно событие в updates')
+        updated = {event.id: event for event in config.events}
+        ids = []
+        for item in payload.updates:
+            previous = updated.get(item.id)
+            if previous is None:
+                raise ValueError('Неизвестное событие')
+            color = _validate_color(item.color)
+            updated[item.id] = CalendarEvent.model_validate(previous.model_dump() | {'color': color})
+            ids.append(item.id)
+        config.events = list(updated.values())
+        return {'updated_ids': ids}
     if name == 'calendar_remove_events':
         ids = args['ids']
         if not isinstance(ids, list) or any(not isinstance(value, str) for value in ids):
@@ -219,6 +280,7 @@ class StrausTools:
                 labels = {
                     'calendar_list': 'Читает события календаря',
                     'calendar_save_events': 'Обновляет события в рабочей копии',
+                    'calendar_set_colors': 'Меняет цвета событий в рабочей копии',
                     'calendar_remove_events': 'Убирает события из рабочей копии',
                     'calendar_timezone': 'Меняет часовой пояс',
                 }
@@ -237,7 +299,7 @@ class StrausTools:
             output = {'status': 'unavailable', 'reason': exc.detail}
             self.progress.add('Источник недоступен: ' + str(exc.detail)[:300])
         except (ValidationError, ValueError, KeyError, TypeError) as exc:
-            output = {'error': 'Проверь ID, время, повторения и параметры инструмента по схеме.'}
+            output = {'error': 'Проверь ID, время, цвет (#RRGGBB или null), повторения и параметры инструмента по схеме.'}
             if isinstance(exc, ValueError) and not isinstance(exc, ValidationError):
                 output['error'] = str(exc)
             self.progress.add('Уточняет параметры инструмента')

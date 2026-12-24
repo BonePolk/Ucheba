@@ -857,7 +857,7 @@ export default function Calendar({ features = {} }) {
               <Textarea
                 rows={3}
                 maxLength={12000}
-                placeholder="Например: добавь пары группы из ЛК на две недели"
+                placeholder="Например: добавь пары группы из ЛК на две недели или раскрась предметы разными цветами"
                 value={command}
                 disabled={busy}
                 onChange={(event) => setCommand(event.currentTarget.value)}
