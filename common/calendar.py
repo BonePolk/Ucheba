@@ -7,7 +7,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from common.schedule import read_week, week_parity
 
@@ -23,11 +23,22 @@ class CalendarEvent(BaseModel):
     start: str = Field(pattern=r'^(?:[01]\d|2[0-3]):[0-5]\d$')
     end: str = Field(pattern=r'^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$')
     kind: Literal['busy', 'task', 'sleep', 'meal', 'break', 'work'] = 'busy'
+    color: str | None = Field(default=None, pattern=r'^#[0-9a-fA-F]{6}$')
     repeat_unit: Literal['none', 'day', 'week', 'month'] = 'none'
     repeat_interval: int = Field(default=1, ge=1, le=366)
     repeat_count: int | None = Field(default=None, ge=1, le=10000)
     week_pattern: Literal['all', 'even', 'odd'] = 'all'
     parity_anchor: str | None = None
+
+    @field_validator('color', mode='before')
+    @classmethod
+    def normalize_color(cls, value):
+        if value is None:
+            return None
+        if isinstance(value, str):
+            trimmed = value.strip().lower()
+            return trimmed or None
+        return value
 
     @model_validator(mode='after')
     def validate_event(self):
