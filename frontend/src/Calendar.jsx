@@ -10,7 +10,15 @@ import {
   Square,
 } from 'lucide-react';
 import { agentRequest, request } from './api';
-import { calendarColors as colors, calendarBlockColor } from './calendarColors';
+import {
+  calendarBlockColor,
+  calendarColors as colors,
+  calendarEventColor,
+  calendarTextColor,
+  calendarWorkStyle,
+  normalizeEventColor,
+} from './calendarColors';
+import CalendarColorPicker from './CalendarColorPicker';
 import AgentProblemReport from './AgentProblemReport';
 import AgentProgress from './AgentProgress';
 import { formatDateRange } from './AgentTimeline';
@@ -181,6 +189,7 @@ export default function Calendar({ features = {} }) {
       title: task.title.slice(0, 150),
       summary: (task.description ?? '').slice(0, 500),
       kind: 'task',
+      color: null,
       task_id: task.id,
       repeat_unit: 'none',
       repeat_interval: 1,
@@ -210,6 +219,7 @@ export default function Calendar({ features = {} }) {
       title: '',
       summary: '',
       kind: 'busy',
+      color: null,
       task_id: null,
       repeat_unit: 'none',
       repeat_interval: 1,
@@ -224,7 +234,7 @@ export default function Calendar({ features = {} }) {
     const duration = minutes(event.end) - minutes(event.start);
     openEditor(
       original
-        ? { ...original, date: day === event.date ? original.date : day, start: startTime, end: clock(Math.min(1439, minutes(startTime) + duration)) }
+        ? { ...original, color: original.color ?? null, date: day === event.date ? original.date : day, start: startTime, end: clock(Math.min(1439, minutes(startTime) + duration)) }
         : {
           id: eventId(),
           date: day,
@@ -234,6 +244,7 @@ export default function Calendar({ features = {} }) {
           summary: event.summary ?? '',
           task_id: event.task_id ?? null,
           kind: event.kind,
+          color: event.color ?? null,
           repeat_unit: 'none',
           repeat_interval: 1,
           repeat_count: null,
@@ -247,7 +258,7 @@ export default function Calendar({ features = {} }) {
       setError('Укажите название, дату, корректное время и задачу для блока работы.');
       return;
     }
-    const event = { ...editor };
+    const event = { ...editor, color: normalizeEventColor(editor.color) };
     save.mutate({ ...config, events: [...config.events.filter((item) => item.id !== event.id), event] });
   }
 
@@ -264,6 +275,7 @@ export default function Calendar({ features = {} }) {
   function renderEvent(event) {
     const isTemporary = event.source === 'ameba';
     const durMin = minutes(event.end) - minutes(event.start);
+    const accent = calendarEventColor(event);
     return (
       <HintTooltip
         key={`${event.id}:${event.date}:${event.source ?? 'cal'}`}
@@ -279,8 +291,9 @@ export default function Calendar({ features = {} }) {
             borderWidth: !isTemporary && durMin < 3 ? 0 : undefined,
             left: `calc(${(event.lane / event.columns) * 100}% + 2px)`,
             width: `calc(${100 / event.columns}% - 4px)`,
-            background: calendarBlockColor(event.kind, isTemporary),
-            borderColor: isTemporary ? '#B98CE8' : colors[event.kind],
+            background: calendarBlockColor(event.kind, isTemporary, event.color),
+            borderColor: isTemporary ? '#B98CE8' : accent,
+            color: isTemporary ? '#F4F4F4' : calendarTextColor(accent),
           }}
           draggable={!isTemporary}
           onDragStart={(drag) => {
@@ -318,7 +331,7 @@ export default function Calendar({ features = {} }) {
               type="button"
               onClick={() => edit(ev)}
               className="text-left border border-[#262626] border-l-2 bg-[#0D0D0D] hover:bg-[#191919] px-2.5 py-1.5 max-md:py-2 cursor-pointer"
-              style={{ borderLeftColor: colors[ev.kind] }}
+              style={{ borderLeftColor: calendarEventColor(ev) }}
             >
               <div className="flex items-center justify-between gap-2 text-[11px] text-[#929292] tabular-nums">
                 <span>{ev.start}–{ev.end}</span>
@@ -469,7 +482,7 @@ export default function Calendar({ features = {} }) {
                     const isToday = day === calendar.data?.today;
                     const isSelected = day === selectedDay;
                     const inMonth = day.slice(0, 7) === date.slice(0, 7);
-                    const kinds = [...new Set(dayItems.map((event) => event.kind))].slice(0, 3);
+                    const dotColors = [...new Set(dayItems.map((event) => calendarEventColor(event)))].slice(0, 3);
                     return (
                       <button
                         key={day}
@@ -487,8 +500,8 @@ export default function Calendar({ features = {} }) {
                           {asDate(day).getDate()}
                         </span>
                         <span className="flex items-center justify-center gap-0.5 min-h-[6px]">
-                          {kinds.map((kind) => (
-                            <span key={kind} className="h-1.5 w-1.5" style={{ background: colors[kind] }} />
+                          {dotColors.map((dotColor) => (
+                            <span key={dotColor} className="h-1.5 w-1.5" style={{ background: dotColor }} />
                           ))}
                           {dayAmeba.length > 0 && (
                             <span className="h-1.5 w-1.5 bg-[#B98CE8]" />
@@ -521,13 +534,18 @@ export default function Calendar({ features = {} }) {
                   <div className="flex flex-col gap-1.5">
                     {selectedDayVisibleEvents.map((event) => {
                       const isTemp = event.source === 'ameba';
+                      const accent = calendarEventColor(event);
                       return (
                         <button
                           type="button"
                           key={`${event.id}:${event.source ?? 'cal'}`}
                           onClick={() => { if (!isTemp) edit(event); }}
-                          className={`text-left px-2.5 py-2 border-l-2 text-[#EAEAEA] text-[12px] ${isTemp ? 'border border-dashed border-[#7F49B4] cursor-default' : 'cursor-pointer'}`}
-                          style={{ borderLeftColor: colors[event.kind], background: calendarBlockColor(event.kind, isTemp) }}
+                          className={`text-left px-2.5 py-2 border-l-2 text-[12px] ${isTemp ? 'border border-dashed border-[#7F49B4] cursor-default' : 'cursor-pointer'}`}
+                          style={{
+                            borderLeftColor: accent,
+                            background: calendarBlockColor(event.kind, isTemp, event.color),
+                            color: isTemp ? '#EAEAEA' : calendarTextColor(accent),
+                          }}
                         >
                           <div className="text-[11px] opacity-80 tabular-nums">{event.start}–{event.end}</div>
                           <div className="font-medium break-words">{event.title}</div>
@@ -632,13 +650,18 @@ export default function Calendar({ features = {} }) {
                       )}
                       {dayEvents.map((event) => {
                         const isTemp = event.source === 'ameba';
+                        const accent = calendarEventColor(event);
                         return (
                           <button
                             type="button"
                             key={`${event.id}:${event.source ?? 'cal'}`}
                             onClick={() => { if (!isTemp) edit(event); }}
-                            className={`text-left px-2.5 py-2 border-l-2 text-[#EAEAEA] text-[12px] ${isTemp ? 'border border-dashed border-[#7F49B4] cursor-default' : 'cursor-pointer'}`}
-                            style={{ borderLeftColor: colors[event.kind], background: calendarBlockColor(event.kind, isTemp) }}
+                            className={`text-left px-2.5 py-2 border-l-2 text-[12px] ${isTemp ? 'border border-dashed border-[#7F49B4] cursor-default' : 'cursor-pointer'}`}
+                            style={{
+                              borderLeftColor: accent,
+                              background: calendarBlockColor(event.kind, isTemp, event.color),
+                              color: isTemp ? '#EAEAEA' : calendarTextColor(accent),
+                            }}
                           >
                             <div className="text-[11px] opacity-80 tabular-nums">{event.start}–{event.end}</div>
                             <div className="font-medium break-words">{event.title}</div>
@@ -720,6 +743,7 @@ export default function Calendar({ features = {} }) {
                             style={{
                               top: (minutes(event.start) / 1440) * 1056,
                               height: ((minutes(event.end) - minutes(event.start)) / 1440) * 1056,
+                              ...calendarWorkStyle(event.color),
                             }}
                           >
                             {event.title}
@@ -754,12 +778,17 @@ export default function Calendar({ features = {} }) {
                     </div>
                     {items.slice(0, 4).map((event) => {
                       const isTemp = event.source === 'ameba';
+                      const accent = calendarEventColor(event);
                       return (
                         <button
                           type="button"
                           key={`${event.id}:${event.source ?? 'cal'}`}
                           className={`calendar-month-event ${isTemp ? 'is-temporary' : ''}`}
-                          style={{ borderLeftColor: colors[event.kind], background: calendarBlockColor(event.kind, isTemp) }}
+                          style={{
+                            borderLeftColor: accent,
+                            background: calendarBlockColor(event.kind, isTemp, event.color),
+                            color: isTemp ? '#EAEAEA' : calendarTextColor(accent),
+                          }}
                           onClick={() => { if (!isTemp) edit(event); }}
                         >
                           {event.start} {event.title}
@@ -906,6 +935,22 @@ export default function Calendar({ features = {} }) {
                 onChange={(kind) => {
                   if (kind) setEditor({ ...editor, kind, task_id: kind === 'task' ? editor.task_id : null });
                 }}
+              />
+            </Field>
+            <Field
+              label="Цвет события"
+              rightLabel={(
+                <span className="text-[11px] text-[#7D7D7D] tabular-nums">
+                  {editor.color ? editor.color.toUpperCase() : 'По типу'}
+                </span>
+              )}
+            >
+              <CalendarColorPicker
+                value={editor.color}
+                kind={editor.kind}
+                previewTitle={editor.title}
+                previewTime={editor.start && editor.end ? `${editor.start}–${editor.end}` : ''}
+                onChange={(color) => setEditor({ ...editor, color })}
               />
             </Field>
             {editor.kind === 'task' && (
