@@ -208,7 +208,7 @@ export default function AgentSettings({
     name,
     authMode,
     authMode === 'antigravity'
-      ? `${ag.connectionId}:${ag.configVersion ?? ''}:${ag.projectId || ag.accountEmail || ''}`
+      ? `acp:${ag.connectionId}:${ag.cliVersion}`
       : (provider?.base_url || ''),
     model.trim(),
     parsedContextWindow ?? 'auto',
@@ -239,7 +239,7 @@ export default function AgentSettings({
   const savedAuthReady = savedAuthMode === 'oauth'
     ? oauthAuthorized
     : savedAuthMode === 'antigravity'
-      ? Boolean(ag.canUseCatalog && savedModel.trim())
+      ? Boolean(ag.canUseCatalog)
       : Boolean(apiKeyReady && savedModel.trim());
   const actionError = save.error || toggle.error || check.error;
 
@@ -327,9 +327,9 @@ export default function AgentSettings({
                 {provider?.base_url || 'https://lenec.tech/v1'}
               </span>
             )}
-            {authMode === 'antigravity' && ag.accountEmail && (
+            {authMode === 'antigravity' && (ag.tier || ag.cliVersion) && (
               <span className="text-[11px] text-[#929292] truncate">
-                {ag.accountEmail}
+                {[ag.tier, ag.cliVersion ? `agy ${ag.cliVersion}` : ''].filter(Boolean).join(' · ')}
               </span>
             )}
           </div>
@@ -342,9 +342,9 @@ export default function AgentSettings({
         {authMode === 'antigravity' && ag.primaryError && (
           <Notice tone={ag.oauthError ? 'error' : 'warning'}>{ag.primaryError}</Notice>
         )}
-        {authMode === 'antigravity' && !ag.primaryError && ag.canRunAgent && !ag.generationVerified && model.trim() && (
+        {authMode === 'antigravity' && !ag.primaryError && ag.canRunAgent && !ag.generationVerified && (
           <div className="text-[11px] text-[#929292]">
-            Каталог доступен, но реальная генерация для модели «{model.trim()}» ещё не проверялась (запуск разрешён).
+            Подключение agy ACP активно; генерация ещё не проверялась (запуск разрешён).
           </div>
         )}
         {authMode === 'antigravity' && agModelInfo?.warning && (
@@ -359,9 +359,8 @@ export default function AgentSettings({
         providerConfigured={apiKeyReady}
         oauthAuthorized={oauthAuthorized}
         antigravityAuthorized={ag.canUseCatalog}
-        gatewayUrl={ag.projectId}
+        gatewayUrl={ag.cliVersion}
         connectionId={ag.connectionId}
-        configVersion={ag.configVersion ?? ''}
         value={model}
         onChange={setModel}
         onModelsLoaded={() => client.invalidateQueries({ queryKey: ['integrations', 'agent-capabilities', name] })}
@@ -575,7 +574,7 @@ export default function AgentSettings({
         <Button
           variant="primary"
           loading={save.isPending}
-          disabled={toggle.isPending || Boolean(contextWindowError) || ((authMode === 'api_key' || authMode === 'antigravity') && !model.trim())}
+          disabled={toggle.isPending || Boolean(contextWindowError) || (authMode === 'api_key' && !model.trim())}
           onClick={() => save.mutate()}
         >
           Сохранить

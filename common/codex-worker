@@ -23,15 +23,25 @@ case "$mode" in
       PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 /usr/local/bin/codex-native "$@"
     ;;
   antigravity)
-    if [ -n "${UCHEBA_ANTIGRAVITY_TOKEN:-}" ]; then
-      exec /usr/bin/setpriv --reuid="$user_uid" --regid="$user_uid" --clear-groups \
-        /usr/bin/env -i HOME="$user_home" CODEX_HOME="$user_home/.codex-antigravity" \
-        UCHEBA_ANTIGRAVITY_TOKEN="$UCHEBA_ANTIGRAVITY_TOKEN" \
-        PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 /usr/local/bin/codex-native "$@"
-    fi
     exec /usr/bin/setpriv --reuid="$user_uid" --regid="$user_uid" --clear-groups \
-      /usr/bin/env -i HOME="$user_home" CODEX_HOME="$user_home/.codex-antigravity" \
-      PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 /usr/local/bin/codex-native "$@"
+      /usr/bin/env -i HOME="$user_home" \
+      XDG_CONFIG_HOME="$user_home/.config" \
+      XDG_DATA_HOME="$user_home/.local/share" \
+      XDG_CACHE_HOME="$user_home/.cache" \
+      NO_COLOR=1 \
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
+      PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 /usr/local/bin/agy "$@"
+    ;;
+  antigravity-login)
+    exec /usr/bin/setpriv --reuid="$user_uid" --regid="$user_uid" --clear-groups \
+      /usr/bin/env -i HOME="$user_home" \
+      XDG_CONFIG_HOME="$user_home/.config" \
+      XDG_DATA_HOME="$user_home/.local/share" \
+      XDG_CACHE_HOME="$user_home/.cache" \
+      NO_COLOR=1 \
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
+      PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+      python3 -I /app/common/agy_login.py
     ;;
   *)
     exit 1

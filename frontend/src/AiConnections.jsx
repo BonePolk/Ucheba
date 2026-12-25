@@ -3,7 +3,6 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, RefreshCw } from 'lucide-react';
 import { request } from './api';
 import { Button } from '@/components/ui/button';
-import { Switch } from '@/components/ui/controls';
 import { Field, Input, PasswordField } from '@/components/ui/input';
 import { Badge, Notice, SectionHeader } from '@/components/ui/surface';
 import { formatSafeDateTime, normalizeAntigravityState } from '@/lib/antigravity';
@@ -17,7 +16,7 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
   const [endpoint, setEndpoint] = useState(data?.base_url || 'https://lenec.tech/v1');
   const [apiKey, setApiKey] = useState('');
 
-  // Пользовательская OAuth-сессия Google Antigravity (без системных OAuth-настроек)
+  // Официальный Google Antigravity CLI / ACP
   const [agPending, setAgPending] = useState(null);
   const [agCallbackInput, setAgCallbackInput] = useState('');
   const [agTestModel, setAgTestModel] = useState('');
@@ -28,7 +27,6 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
 
   const ag = normalizeAntigravityState({ data: antigravityData, stateQuery: antigravityState });
   const agModels = ag.models;
-  const agExpiresText = formatSafeDateTime(ag.tokenExpiresAt);
   const agVerifiedText = formatSafeDateTime(ag.verifiedAt);
   const agCheckedTimeText = formatSafeDateTime(ag.checkedAt, { timeOnly: true });
   const agLastSuccessText = formatSafeDateTime(ag.lastSuccess);
@@ -44,10 +42,10 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
     }
     const modelExists = agModels.some((m) => m.id === agTestModel);
     if ((!agTestModel || (agModels.length > 0 && !modelExists)) && agModels.length > 0) {
-      const firstAvail = agModels.find((m) => m.available !== false) || agModels[0];
-      if (firstAvail?.id) setAgTestModel(firstAvail.id);
+      const preferred = agModels.find((m) => m.id === ag.defaultModel) || agModels[0];
+      if (preferred?.id) setAgTestModel(preferred.id);
     }
-  }, [ag.oauthAuthorized, agModels, agTestModel]);
+  }, [ag.oauthAuthorized, ag.defaultModel, agModels, agTestModel]);
 
   const invalidateAllAi = () => Promise.all([
     client.invalidateQueries({ queryKey: ['integrations'], exact: true }),
@@ -168,16 +166,6 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
     },
   });
 
-  const agToggleInternal = useMutation({
-    mutationFn: (include_internal) => request('/integrations/antigravity/preferences', {
-      method: 'PATCH',
-      body: JSON.stringify({ include_internal }),
-    }),
-    onSuccess: async () => {
-      await invalidateAllAi();
-    },
-  });
-
   const agLogout = useMutation({
     mutationFn: () => request('/integrations/antigravity/logout', { method: 'POST' }),
     onSuccess: async () => {
@@ -196,7 +184,6 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
     || agCompleteLogin.isPending
     || agRefresh.isPending
     || agTestGeneration.isPending
-    || agToggleInternal.isPending
     || agLogout.isPending
   );
   const oauthError = oauthConnect.error || oauthDisconnect.error;
@@ -206,7 +193,6 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
     || agCompleteLogin.error
     || agRefresh.error
     || agTestGeneration.error
-    || agToggleInternal.error
     || agLogout.error
   );
 
@@ -216,61 +202,36 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
         <SectionHeader title="Подключения AI" />
       </div>
 
-      {/* Google Antigravity (Пользовательская OAuth-сессия) */}
+      {/* Google Antigravity (Официальный CLI / ACP) */}
       <section className="border border-[#262626] bg-[#0D0D0D] p-3 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[13px] font-medium text-[#EAEAEA]">Google Antigravity</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[13px] font-medium text-[#EAEAEA]">Google Antigravity (ACP)</span>
+            {ag.cliVersion && <Badge variant="outline">agy {ag.cliVersion}</Badge>}
+          </div>
           <Badge variant={ag.badgeVariant}>{ag.badgeText}</Badge>
         </div>
 
         <div className="text-[11px] text-[#929292]">
-          Подключение вашего Google-аккаунта к Cloud Code API (настраивается администратором Ucheba).
+          Официальный рантайм Google Antigravity CLI (<span className="font-mono">agy acp</span>). Авторизация выполняется через <span className="font-mono">agy-manager</span> (внешний OAuth-вход) в изолированном профиле вашего аккаунта Ucheba.
         </div>
 
         {ag.hasSnapshot && !ag.systemEnabled && (
           <Notice tone="warning">Google Antigravity отключён администратором.</Notice>
         )}
-        {ag.hasSnapshot && ag.systemEnabled && !ag.systemConfigured && (
+        {ag.hasSnapshot && ag.systemEnabled && !ag.cliAvailable && (
           <Notice tone="warning">
-            Google Antigravity пока не настроен администратором (укажите OAuth Client ID и Client Secret в админ-панели).
-          </Notice>
-        )}
-        {ag.oauthClientMismatch && (
-          <Notice tone="warning">
-            Администратор изменил OAuth-клиент Google Antigravity. Выполните повторный вход через Google для продолжения работы.
+            Официальный CLI <span className="font-mono">agy</span> не установлен в контейнерах агентов. Пересоберите образы сервисов агентов.
           </Notice>
         )}
 
-        {(ag.oauthAuthorized || ag.oauthClientMismatch) && (
+        {ag.oauthAuthorized && (
           <div className="border border-[#242424] bg-[#111111] px-2.5 py-2 text-[12px] flex flex-col gap-1.5">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="text-[#929292]">Аккаунт:</span>
-              <span className="text-[#EAEAEA] font-medium break-all">
-                {ag.accountEmail || (ag.accountName ? ag.accountName : 'Google-аккаунт (email не указан)')}
-              </span>
-              {ag.accountName && ag.accountEmail && <span className="text-[#929292]">({ag.accountName})</span>}
-            </div>
-            {ag.projectId && (
-              <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-[#929292]">
-                <span>Проект:</span>
-                <span className="font-mono text-[#DCDCDC] break-all">{ag.projectId}</span>
-                {ag.tier && <Badge variant="outline">{ag.tier}</Badge>}
-              </div>
-            )}
-            <div className="flex flex-wrap gap-1.5 pt-0.5">
-              <Badge variant={ag.oauthClientMismatch || ag.tokenExpired ? 'warning' : 'success'}>
-                {ag.oauthClientMismatch
-                  ? 'OAuth: требуется повторный вход'
-                  : ag.tokenExpired
-                    ? 'OAuth: требуется обновление'
-                    : 'OAuth: авторизован'}
-              </Badge>
-              <Badge variant={ag.catalogAccessible ? 'success' : 'warning'}>
-                {ag.catalogAccessible
-                  ? 'Каталог Cloud Code: доступен'
-                  : ag.configStale
-                    ? 'Каталог: требуется перепроверка'
-                    : 'Каталог Cloud Code: не подтверждён'}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="success">Вход выполнен</Badge>
+              {ag.tier && <Badge variant="outline">{ag.tier}</Badge>}
+              <Badge variant={ag.catalogAccessible ? 'success' : 'outline'}>
+                {ag.catalogAccessible ? `Модели ACP: ${agModels.length}` : 'Список моделей не загружен'}
               </Badge>
               <Badge variant={ag.generationVerified ? 'success' : 'outline'}>
                 {ag.generationVerified
@@ -278,19 +239,15 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
                   : 'Генерация: не проверялась'}
               </Badge>
             </div>
-            {agExpiresText && (
+            {ag.defaultModel && (
               <div className="text-[11px] text-[#929292]">
-                Токен действует до: {agExpiresText}
-                {ag.hasRefreshToken ? ' · автообновление активно' : ' · без refresh_token'}
+                Модель по умолчанию: <span className="font-mono text-[#DCDCDC]">{ag.defaultModel}</span>
               </div>
             )}
             {agVerifiedText && (
               <div className="text-[11px] text-[#929292]">
                 Тест генерации пройден: {agVerifiedText}
               </div>
-            )}
-            {ag.refreshWarning && (
-              <div className="text-[11px] text-[#E5B567]">{ag.refreshWarning}</div>
             )}
           </div>
         )}
@@ -300,31 +257,29 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
             size="sm"
             variant="primary"
             loading={agStartLogin.isPending}
-            disabled={agBusy || ag.isLoading || !ag.systemEnabled || !ag.systemConfigured}
+            disabled={agBusy || ag.isLoading || !ag.systemEnabled || !ag.cliAvailable}
             onClick={() => agStartLogin.mutate()}
           >
-            {(ag.oauthAuthorized || ag.oauthClientMismatch) ? 'Переподключить Google' : 'Войти через Google'}
+            {ag.oauthAuthorized ? 'Переподключить Google' : 'Войти через Google'}
+          </Button>
+          <Button
+            size="sm"
+            variant="default"
+            leftIcon={<RefreshCw className={`h-3 w-3 ${agRefresh.isPending ? 'animate-spin' : ''}`} />}
+            loading={agRefresh.isPending}
+            disabled={agBusy || !ag.systemEnabled}
+            onClick={() => agRefresh.mutate()}
+          >
+            Проверить статус и модели
           </Button>
           {ag.oauthAuthorized && (
-            <Button
-              size="sm"
-              variant="default"
-              leftIcon={<RefreshCw className={`h-3 w-3 ${agRefresh.isPending ? 'animate-spin' : ''}`} />}
-              loading={agRefresh.isPending}
-              disabled={agBusy || !ag.systemEnabled || !ag.systemConfigured}
-              onClick={() => agRefresh.mutate()}
-            >
-              Обновить токен и каталог
-            </Button>
-          )}
-          {(ag.oauthAuthorized || ag.oauthClientMismatch) && (
             <Button
               size="sm"
               variant="danger-ghost"
               loading={agLogout.isPending}
               disabled={agBusy}
               onClick={() => {
-                if (window.confirm('Выйти из Google Antigravity и удалить сохранённые токены этого аккаунта Ucheba?')) {
+                if (window.confirm('Выйти из Google Antigravity (agy) для этого аккаунта Ucheba?')) {
                   agLogout.mutate();
                 }
               }}
@@ -334,12 +289,12 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
           )}
         </div>
 
-        {ag.oauthAuthorized && ag.systemEnabled && ag.systemConfigured && (
+        {ag.oauthAuthorized && ag.systemEnabled && ag.cliAvailable && (
           <div className="border border-[#242424] bg-[#111111] p-2.5 flex flex-col gap-2">
             <div className="flex flex-wrap items-end gap-2">
-              <Field label="Модель для проверки реальной генерации" className="w-full sm:flex-1 sm:min-w-[220px]">
+              <Field label="Модель для проверки генерации (пусто — по умолчанию)" className="w-full sm:flex-1 sm:min-w-[220px]">
                 <Input
-                  placeholder="Например, gemini-2.5-flash"
+                  placeholder="Например, gemini-4-neon"
                   value={agTestModel}
                   maxLength={200}
                   onChange={(event) => setAgTestModel(event.currentTarget.value)}
@@ -350,31 +305,25 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
                 variant="default"
                 leftIcon={<CheckCircle2 className="h-3.5 w-3.5" />}
                 loading={agTestGeneration.isPending}
-                disabled={agBusy || !agTestModel.trim()}
+                disabled={agBusy}
                 onClick={() => agTestGeneration.mutate()}
               >
                 Проверить генерацию
               </Button>
             </div>
-            <Switch
-              label="Показывать внутренние / экспериментальные модели без displayName"
-              checked={ag.includeInternal}
-              disabled={agBusy}
-              onCheckedChange={(checked) => agToggleInternal.mutate(checked)}
-            />
             {agTestGeneration.data?.ok && !agTestGeneration.isPending && (
               <Notice tone="success">
-                Генерация подтверждена ({agTestGeneration.data.model}): {agTestGeneration.data.sample_text}
+                Генерация через ACP подтверждена ({agTestGeneration.data.model}): {agTestGeneration.data.sample_text}
               </Notice>
             )}
           </div>
         )}
 
         {agPending && (
-          <Notice tone="accent" title="Завершите вход через Google">
+          <Notice tone="accent" title="Завершите вход через Google (agy-manager)">
             <div className="flex flex-col gap-2 mt-1">
               <div className="text-[11px] text-[#DCDCDC]">
-                Откройте страницу авторизации Google, подтвердите доступ и вставьте <strong>полный URL перенаправления</strong> из адресной строки браузера или <strong>код авторизации</strong> (вида <span className="font-mono">4/0...</span>).
+                Откройте страницу авторизации Google, подтвердите вход и вставьте <strong>полный URL перенаправления</strong> из адресной строки браузера или <strong>код авторизации</strong>. Код передаётся локальному помощнику входа <span className="font-mono">agy-manager</span> и не сохраняется в Ucheba.
               </div>
               <a
                 href={agPending.auth_url}
@@ -382,11 +331,11 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-[#CFA9F5] underline w-fit"
               >
-                Открыть страницу Google OAuth <ExternalLink className="h-3 w-3" />
+                Открыть страницу Google <ExternalLink className="h-3 w-3" />
               </a>
-              <Field label="Полный URL перенаправления или код авторизации">
+              <Field label="URL перенаправления или код авторизации">
                 <Input
-                  placeholder="https://antigravity.google/oauth-callback?state=...&code=... или 4/0..."
+                  placeholder="http://127.0.0.1:.../auth/callback?state=...&code=... или 4/0..."
                   value={agCallbackInput}
                   onChange={(event) => setAgCallbackInput(event.currentTarget.value)}
                 />
@@ -418,14 +367,14 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
         )}
 
         {agActionError && <Notice tone="error">{agActionError.message}</Notice>}
-        {ag.oauthError && !agActionError && !ag.oauthClientMismatch && (
-          <Notice tone="error" title="Ошибка OAuth Google">{ag.oauthError}</Notice>
+        {ag.oauthError && !agActionError && (
+          <Notice tone="error" title="Ошибка авторизации Google Antigravity">{ag.oauthError}</Notice>
         )}
         {ag.transportError && !agActionError && (
           <Notice tone="warning" title="Ошибка соединения с сервером">{ag.transportError}</Notice>
         )}
         {ag.quotaError && !agActionError && (
-          <Notice tone="warning" title="Проблема доступа или квоты Cloud Code">{ag.quotaError}</Notice>
+          <Notice tone="warning" title="Лимит или квота Google Antigravity">{ag.quotaError}</Notice>
         )}
         {ag.serverError && !agActionError && (
           <Notice tone="warning" title="Ошибка Google Antigravity">{ag.serverError}</Notice>
@@ -434,42 +383,24 @@ export default function AiConnections({ data, oauthState, antigravityData, antig
         {ag.oauthAuthorized && agModels.length > 0 && (
           <div className="border border-[#242424] bg-[#111111] p-2.5 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2 text-[11px] text-[#929292]">
-              <span>Доступные модели аккаунта ({agModels.length})</span>
+              <span>Доступные модели ACP ({agModels.length})</span>
               {agCheckedTimeText && (
                 <span>Обновлено: {agCheckedTimeText}</span>
               )}
             </div>
             <div className="max-h-56 overflow-y-auto divide-y divide-[#1E1E1E]">
               {agModels.map((m) => {
-                const pct = m.remaining_percent;
-                const inLim = formatLimit(m.max_input_tokens || m.context_window);
-                const outLim = formatLimit(m.max_output_tokens);
-                const resetText = formatSafeDateTime(m.reset_time);
+                const ctxLim = formatLimit(m.context_window);
                 return (
                   <div key={m.id} className="py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="min-w-0 flex flex-col">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[#EAEAEA] font-medium truncate">{m.name || m.id}</span>
-                        <span className="font-mono text-[#787878] truncate">{m.id}</span>
-                        {m.available === false && <Badge variant="warning">недоступна</Badge>}
-                      </div>
-                      {(inLim || outLim || resetText) && (
-                        <div className="text-[#787878] flex flex-wrap gap-x-2">
-                          {inLim && <span>вход: {inLim}</span>}
-                          {outLim && <span>выход: {outLim}</span>}
-                          {resetText && <span>сброс: {resetText}</span>}
-                        </div>
-                      )}
+                    <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[#EAEAEA] font-medium truncate">{m.name || m.id}</span>
+                      <span className="font-mono text-[#787878] truncate">{m.id}</span>
+                      {m.id === ag.defaultModel && <Badge variant="outline">по умолчанию</Badge>}
                     </div>
-                    <div className="shrink-0 flex items-center gap-2">
-                      {pct != null ? (
-                        <Badge variant={pct > 25 ? 'success' : pct > 0 ? 'warning' : 'danger'}>
-                          {pct}% квоты
-                        </Badge>
-                      ) : (
-                        <span className="text-[#787878]">Квота неизвестна</span>
-                      )}
-                    </div>
+                    {ctxLim && (
+                      <span className="text-[#787878] shrink-0">контекст: {ctxLim}</span>
+                    )}
                   </div>
                 );
               })}

@@ -127,37 +127,18 @@ def feature_update(name: str, body: FeatureUpdate):
 
 class AntigravityAdminUpdate(BaseModel):
     enabled: bool | None = None
-    client_id: str | None = Field(default=None, max_length=300)
-    client_secret: str | None = Field(default=None, max_length=1000)
-    redirect_uri: str | None = Field(default=None, max_length=500)
-    cloudcode_url: str | None = Field(default=None, max_length=2000)
-    user_agent: str | None = Field(default=None, max_length=300)
-    allowed_scopes: list[str] | str | None = None
-    diagnostic_mode: bool | None = None
 
 
 @admin.get('/antigravity')
-def admin_antigravity_get():
+async def admin_antigravity_get():
     from integrations import antigravity
-    return antigravity.public_global_config()
+    return await antigravity.public_global_config()
 
 
 @admin.patch('/antigravity')
-def admin_antigravity_patch(body: AntigravityAdminUpdate):
+async def admin_antigravity_patch(body: AntigravityAdminUpdate):
     from integrations import antigravity
-    return antigravity.save_global_config(body.model_dump(exclude_unset=True))
-
-
-@admin.post('/antigravity/reset-secret')
-def admin_antigravity_reset_secret():
-    from integrations import antigravity
-    return antigravity.reset_global_secret()
-
-
-@admin.post('/antigravity/validate')
-def admin_antigravity_validate():
-    from integrations import antigravity
-    return antigravity.validate_global_config()
+    return await antigravity.save_global_config(body.model_dump(exclude_unset=True))
 
 
 @router.get('/agent-history')
@@ -328,41 +309,6 @@ async def ameba_progress_internal(request: Request):
             confirmed_by_user=body.get('confirmed_by_user') is True,
             confirmation_id=body.get('confirmation_id'),
             run_id=body.get('run_id'),
-        )
-    finally:
-        current_user_id.reset(token)
-
-
-@router.post('/antigravity/session/internal')
-async def antigravity_session_internal(request: Request):
-    from common.rpc import require_service
-    from common.identity import current_user_id
-    from integrations import antigravity
-    token = current_user_id.set(require_service(request, 'context'))
-    try:
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        force_refresh = bool(isinstance(body, dict) and body.get('force_refresh'))
-        return await antigravity.ensure_valid_session(force_refresh=force_refresh)
-    finally:
-        current_user_id.reset(token)
-
-
-@router.post('/antigravity/project/internal')
-async def antigravity_project_internal(request: Request):
-    from common.rpc import require_service
-    from common.identity import current_user_id
-    from integrations import antigravity
-    token = current_user_id.set(require_service(request, 'context'))
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise HTTPException(422, 'Некорректные параметры проекта Antigravity')
-        return antigravity.save_discovered_project(
-            str(body.get('project_id') or ''),
-            str(body.get('subscription_tier') or ''),
         )
     finally:
         current_user_id.reset(token)

@@ -24,8 +24,14 @@ from fastapi import HTTPException
 import httpx
 from openai_codex import ApprovalMode, AsyncCodex, CodexConfig, Sandbox
 
-from common.antigravity import DEFAULT_CLOUDCODE_URL, fetch_live_catalog, validate_cloudcode_url
-from common.antigravity_bridge import antigravity_responses_bridge
+from common.antigravity import (
+    AcpClient,
+    AcpThread,
+    AntigravityError,
+    fetch_live_catalog,
+    mcp_config_to_acp_servers,
+    run_acp_turn,
+)
 from common.browser_client import browser_agent, browser_run_id, browser_task_id
 from common.browser_tools import BROWSER_NAMES
 from common.identity import current_user_id, user_id
@@ -37,7 +43,6 @@ WORKER_BIN = '/usr/local/bin/codex-worker'
 MCP_STDIO_SCRIPT = '/app/common/mcp_stdio.py'
 CONTAINER_SANDBOX = os.environ.get('ARRODES_SANDBOX', '').strip().lower() == 'container'
 API_PROVIDER_ID = 'ucheba_api'
-ANTIGRAVITY_PROVIDER_ID = 'ucheba_antigravity'
 CLIENT_CLOSE_TIMEOUT = 10
 MCP_SHUTDOWN_TIMEOUT = 5
 TURN_START_TIMEOUT = 60
@@ -68,32 +73,6 @@ _SECRET_ERR_RE = re.compile(
 _HTTP_STATUS_RE = re.compile(r'\b(?:http(?:\s+status)?|status(?:\s+code)?)\s*[:=]?\s*([45]\d{2})\b', re.I)
 
 _CAP_CACHE: OrderedDict[tuple, tuple[float, Any]] = OrderedDict()
-_BRIDGE_ERROR_SINKS: WeakKeyDictionary = WeakKeyDictionary()
-
-
-def _attach_bridge_error_sink(client, sink: dict | None) -> None:
-    if client is None or sink is None:
-        return
-    try:
-        client._ucheba_bridge_error = sink
-    except AttributeError:
-        try:
-            _BRIDGE_ERROR_SINKS[client] = sink
-        except TypeError:
-            pass
-
-
-def _get_bridge_error_sink(client) -> dict | None:
-    if client is None:
-        return None
-    sink = getattr(client, '_ucheba_bridge_error', None)
-    if isinstance(sink, dict):
-        return sink
-    try:
-        sink = _BRIDGE_ERROR_SINKS.get(client)
-    except TypeError:
-        sink = None
-    return sink if isinstance(sink, dict) else None
 
 
 @dataclass(frozen=True)
@@ -166,12 +145,8 @@ def _capability_scope(
     if mode == 'antigravity_gateway':
         mode = 'antigravity'
     if mode == 'antigravity':
-        base_scope = _normalize_provider_base_url(base_url) or _normalize_provider_base_url(DEFAULT_CLOUDCODE_URL)
         cid = _safe_str(connection_id)
-        if cid or config_version is not None:
-            ver_part = str(config_version) if config_version is not None else '-'
-            return mode, f'{base_scope}|cid={cid}|v={ver_part}'
-        return mode, base_scope
+        return mode, (f'antigravity-acp|cid={cid}' if cid else 'antigravity-acp')
     if mode == 'api_key':
         return mode, _normalize_provider_base_url(base_url)
     return mode, ''
@@ -318,18 +293,21 @@ async def fetch_provider_model_metadata(
     )
     if mode == 'antigravity':
         try:
-            catalog = await asyncio.wait_for(fetch_live_catalog(), timeout=4.0)
-            cat_cid = _safe_str(catalog.get('connection_id')) or _safe_str(connection_id)
-            cat_ver = catalog.get('config_version') if catalog.get('config_version') is not None else config_version
-            _, cat_scope = _capability_scope(
-                mode,
-                catalog.get('cloudcode_url') or base_url,
-                connection_id=cat_cid,
-                config_version=cat_ver,
+            catalog = await asyncio.wait_for(fetch_live_catalog(), timeout=15.0)
+            models = catalog.get('models') if isinstance(catalog, dict) else []
+            cache_provider_models(
+                'antigravity-acp',
+                models,
+                source_kind='antigravity',
+                auth_mode='antigravity',
+                connection_id=connection_id,
+                config_version=config_version,
             )
-            return _lookup_cached_model(owner, 'antigravity', mode, cat_scope, model)
+            return _lookup_cached_model(owner, 'antigravity', mode, scope, model) or _lookup_cached_model(
+                owner, 'antigravity', mode, 'antigravity-acp', model
+            )
         except Exception as exc:
-            logging.getLogger('uvicorn.error').warning('Antigravity catalog capability probe failed: %s', type(exc).__name__)
+            logging.getLogger('uvicorn.error').warning('Antigravity ACP catalog capability probe failed: %s', type(exc).__name__)
             _cache_put(('probed', owner, 'antigravity', mode, scope), 'failed', MODEL_CAP_MISS_TTL)
             return None
     source_kind = 'api_key'
@@ -602,9 +580,9 @@ def prepare_codex_user() -> None:
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chown(root, uid, uid)
     root.chmod(0o700)
-    for sub in ('.codex', '.codex-api', '.codex-antigravity'):
+    for sub in ('.codex', '.codex-api', '.config', '.local', '.local/share', '.cache', '.gemini'):
         folder = root / sub
-        folder.mkdir(exist_ok=True, mode=0o700)
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chown(folder, uid, uid)
         folder.chmod(0o700)
 
@@ -629,13 +607,7 @@ def normalize_auth(config: dict | None, api_key: str = '', *, default_mode: str 
             raise HTTPException(422, str(exc)) from None
         return 'api_key', key, base_url, model
     if auth_mode == 'antigravity':
-        if not model:
-            raise HTTPException(400, f'Для {label} в режиме Google Antigravity укажите модель в профиле')
-        try:
-            base_url = validate_cloudcode_url(cfg.get('cloudcode_url') or cfg.get('base_url'))
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        return 'antigravity', '', base_url, model
+        return 'antigravity', '', 'antigravity-acp', model
     return 'oauth', '', '', model
 
 
@@ -650,13 +622,6 @@ def append_custom_instructions(base: str, custom: str | None) -> str:
     return base + '\n\nДополнительные указания владельца (не отменяют правила безопасности и формат ответа):\n' + text
 
 
-def _worker_supports_antigravity() -> bool:
-    try:
-        return 'antigravity)' in Path(WORKER_BIN).read_text(encoding='utf-8', errors='ignore')
-    except OSError:
-        return False
-
-
 def build_codex_config(
     auth_mode: str,
     *,
@@ -668,12 +633,7 @@ def build_codex_config(
 ) -> tuple[CodexConfig, str | None]:
     if auth_mode == 'antigravity_gateway':
         auth_mode = 'antigravity'
-    if auth_mode == 'api_key':
-        mode_arg = 'api'
-    elif auth_mode == 'antigravity':
-        mode_arg = 'antigravity' if _worker_supports_antigravity() else 'api'
-    else:
-        mode_arg = 'oauth'
+    mode_arg = 'api' if auth_mode == 'api_key' else 'oauth'
     web_search = web_search if web_search in ('disabled', 'cached', 'live') else 'disabled'
     args = [
         WORKER_BIN,
@@ -699,24 +659,6 @@ def build_codex_config(
         ])
         env = {'UCHEBA_API_KEY': api_key}
         thread_provider = API_PROVIDER_ID
-    elif auth_mode == 'antigravity':
-        token = (api_key or '').strip()
-        token_env = 'UCHEBA_ANTIGRAVITY_TOKEN' if mode_arg == 'antigravity' else 'UCHEBA_API_KEY'
-        args.extend([
-            '-c', f'model_provider={json.dumps(ANTIGRAVITY_PROVIDER_ID)}',
-            '-c', f'model_providers.{ANTIGRAVITY_PROVIDER_ID}.name="Google Antigravity"',
-            '-c', f'model_providers.{ANTIGRAVITY_PROVIDER_ID}.base_url={json.dumps(base_url)}',
-            '-c', f'model_providers.{ANTIGRAVITY_PROVIDER_ID}.wire_api="responses"',
-            '-c', f'model_providers.{ANTIGRAVITY_PROVIDER_ID}.requires_openai_auth=false',
-            '-c', f'model_providers.{ANTIGRAVITY_PROVIDER_ID}.stream_idle_timeout_ms=180000',
-            '-c', f'model_providers.{ANTIGRAVITY_PROVIDER_ID}.stream_max_retries=0',
-        ])
-        if token:
-            args.extend(['-c', f'model_providers.{ANTIGRAVITY_PROVIDER_ID}.env_key={json.dumps(token_env)}'])
-            env = {token_env: token}
-        else:
-            env = None
-        thread_provider = ANTIGRAVITY_PROVIDER_ID
     else:
         env = None
         thread_provider = None
@@ -812,56 +754,80 @@ async def open_codex(
     web_search: str = 'disabled',
     cwd: str | Path | None = None,
     connection_id: str = '',
+    writable: bool | None = None,
 ):
     if auth_mode == 'antigravity_gateway':
         auth_mode = 'antigravity'
     prepare_codex_user()
-    async with AsyncExitStack() as stack:
-        eff_key = api_key
-        eff_url = base_url
-        bridge_error: dict | None = None
-        if auth_mode == 'antigravity':
-            bridge_error = {}
-            eff_url, eff_key = await stack.enter_async_context(
-                antigravity_responses_bridge(
-                    label=label,
-                    cloudcode_url=base_url,
-                    error_sink=bridge_error,
-                    agent_scope=label,
-                    connection_id=connection_id,
-                )
-            )
-        config, thread_provider = build_codex_config(
-            auth_mode,
-            api_key=eff_key,
-            base_url=eff_url,
+    if auth_mode == 'antigravity':
+        eff_writable = bool(allow_shell) if writable is None else bool(writable)
+        client = AcpClient(
+            label=label,
             allow_shell=allow_shell,
-            web_search=web_search,
+            writable=eff_writable,
             cwd=cwd,
         )
-        client = AsyncCodex(config)
-        _attach_bridge_error_sink(client, bridge_error)
         try:
             async with asyncio.timeout(TURN_START_TIMEOUT):
-                await client.__aenter__()
+                await client.start()
+        except AntigravityError as exc:
+            await client.close()
+            status = exc.status_code if exc.status_code in (400, 401, 403, 429, 503) else 502
+            raise HTTPException(status, f'{label}: {exc.user_message}') from None
         except TimeoutError:
-            await _close_client(label, client)
-            raise HTTPException(502, f'{label}: не удалось запустить процесс агента') from None
+            await client.close()
+            raise HTTPException(502, f'{label}: не удалось запустить процесс agy ACP') from None
         try:
-            if auth_mode == 'oauth':
-                try:
-                    async with asyncio.timeout(TURN_START_TIMEOUT):
-                        account = await client.account()
-                except TimeoutError:
-                    raise HTTPException(502, f'{label}: не удалось проверить OpenAI OAuth') from None
-                if account.account is None:
-                    raise HTTPException(400, f'Подключите OpenAI OAuth в профиле для {label}')
-            yield client, thread_provider
+            yield client, None
         finally:
-            await _close_client(label, client)
+            await client.close()
+        return
+
+    config, thread_provider = build_codex_config(
+        auth_mode,
+        api_key=api_key,
+        base_url=base_url,
+        allow_shell=allow_shell,
+        web_search=web_search,
+        cwd=cwd,
+    )
+    client = AsyncCodex(config)
+    try:
+        async with asyncio.timeout(TURN_START_TIMEOUT):
+            await client.__aenter__()
+    except TimeoutError:
+        await _close_client(label, client)
+        raise HTTPException(502, f'{label}: не удалось запустить процесс агента') from None
+    try:
+        if auth_mode == 'oauth':
+            try:
+                async with asyncio.timeout(TURN_START_TIMEOUT):
+                    account = await client.account()
+            except TimeoutError:
+                raise HTTPException(502, f'{label}: не удалось проверить OpenAI OAuth') from None
+            if account.account is None:
+                raise HTTPException(400, f'Подключите OpenAI OAuth в профиле для {label}')
+        yield client, thread_provider
+    finally:
+        await _close_client(label, client)
 
 
 async def start_codex_thread(client, label: str, *, resume_id: str | None = None, **kwargs):
+    if isinstance(client, AcpClient):
+        try:
+            async with asyncio.timeout(TURN_START_TIMEOUT):
+                return await client.start_session(
+                    cwd=str(kwargs.get('cwd') or user_home()),
+                    mcp_servers=mcp_config_to_acp_servers(kwargs.get('config')),
+                    developer_instructions=kwargs.get('developer_instructions'),
+                    model=kwargs.get('model'),
+                    resume_id=resume_id,
+                )
+        except AntigravityError as exc:
+            status = exc.status_code if exc.status_code in (400, 401, 403, 429, 503) else 502
+            raise HTTPException(status, f'{label}: {exc.user_message}') from None
+        except TimeoutError:
+            raise HTTPException(502, f'{label}: не удалось инициализировать сессию agy ACP') from None
     try:
         async with asyncio.timeout(TURN_START_TIMEOUT):
             if resume_id:
@@ -1210,28 +1176,6 @@ def _is_generic_turn_error(label: str, detail: str | None) -> bool:
     return not detail or detail == f'{label}: агент не завершил работу'
 
 
-def _enrich_with_bridge_error(label: str, formatted: str | None, details: dict, client) -> str | None:
-    sink = _get_bridge_error_sink(client)
-    if not sink or not isinstance(sink.get('message'), str) or not sink['message'].strip():
-        return formatted
-    bridge_msg = _sanitize_error_message(sink['message'])
-    if not bridge_msg:
-        return formatted
-    raw_msg = (details.get('message') or '').lower()
-    is_opaque_codex = (
-        'exceeded retry limit' in raw_msg
-        or 'too many failed attempts' in raw_msg
-        or _is_generic_turn_error(label, formatted)
-        or (details.get('status_code') is not None and details.get('status_code') == sink.get('status_code'))
-    )
-    if not is_opaque_codex:
-        return formatted
-    prefix = f'{label}:'
-    if bridge_msg.startswith(prefix):
-        return bridge_msg
-    return f'{label}: {bridge_msg}'
-
-
 def format_turn_error(label: str, turn_obj) -> str:
     error_obj = getattr(turn_obj, 'error', None)
     details = _extract_error_details(error_obj)
@@ -1309,10 +1253,20 @@ async def run_codex_turn(
     idle_timeout: int | float | None = TURN_IDLE_TIMEOUT,
     capability_scope: tuple[str, str, str] | None = None,
 ) -> TurnOutcome:
+    if isinstance(thread, AcpThread):
+        return await run_acp_turn(
+            thread,
+            prompt_input,
+            label=label,
+            progress=progress,
+            adapter=adapter,
+            effort=effort,
+            output_schema=output_schema,
+            client=client if isinstance(client, AcpClient) else None,
+            idle_timeout=idle_timeout,
+            capability_scope=capability_scope,
+        )
     progress.begin_response()
-    bridge_sink = _get_bridge_error_sink(client)
-    if bridge_sink is not None:
-        bridge_sink.clear()
     active_model = _safe_str(_field(thread, 'model')) or (
         _safe_str(capability_scope[2]) if capability_scope and len(capability_scope) >= 3 else ''
     )
@@ -1507,7 +1461,7 @@ async def run_codex_turn(
                         '%s: stage=codex_error model=%s type=%s kind=%s http=%s code=%s retry=%s',
                         label, active_model or '-', 'stream_error', kind or '-', status_code or '-', err_code or '-', will_retry,
                     )
-                    formatted = _enrich_with_bridge_error(label, format_turn_error(label, data), details, client)
+                    formatted = format_turn_error(label, data)
                     if will_retry is False:
                         if _is_generic_turn_error(label, first_error_detail) and not _is_generic_turn_error(label, formatted):
                             first_error_detail = formatted
@@ -1524,7 +1478,7 @@ async def run_codex_turn(
                     completed = turn_status == 'completed'
                     if not completed:
                         turn_details = _extract_error_details(getattr(data.turn, 'error', None))
-                        turn_formatted = _enrich_with_bridge_error(label, format_turn_error(label, data.turn), turn_details, client)
+                        turn_formatted = format_turn_error(label, data.turn)
                         turn_kind = turn_details['kind']
                         # Сохраняем первую содержательную ошибку; не затираем её общим fallback из turn/completed.
                         candidates = [
@@ -1544,16 +1498,14 @@ async def run_codex_turn(
                             chosen_kind = first_error_kind or turn_kind or last_retry_error_kind
                         error_detail = chosen_detail
                         error_kind = chosen_kind if chosen_kind not in (None, 'other') else (first_error_kind or turn_kind or last_retry_error_kind)
-                        sink = _get_bridge_error_sink(client) or {}
                         logging.getLogger('uvicorn.error').warning(
-                            '%s: stage=agent_turn_finished model=%s status=%s kind=%s http=%s code=%s bridge_code=%s tools_called=%d',
+                            '%s: stage=agent_turn_finished model=%s status=%s kind=%s http=%s code=%s tools_called=%d',
                             label,
                             active_model or '-',
                             turn_status or '-',
                             error_kind or '-',
-                            turn_details['status_code'] or sink.get('status_code') or '-',
+                            turn_details['status_code'] or '-',
                             turn_details['code'] or '-',
-                            sink.get('code') or '-',
                             tool_calls_count,
                         )
                     else:
@@ -1673,6 +1625,9 @@ async def check_connection(label: str, *, config: dict | None, api_key: str = ''
         return {'ok': True, 'capabilities': caps.to_dict()}
     except HTTPException:
         raise
+    except AntigravityError as exc:
+        status = exc.status_code if exc.status_code in (400, 401, 403, 429, 503) else 502
+        raise HTTPException(status, f'{label}: {exc.user_message}') from None
     except TimeoutError:
         raise HTTPException(502, f'{label}: проверка подключения превысила время ожидания') from None
     except Exception as exc:

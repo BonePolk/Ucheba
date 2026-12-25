@@ -9,6 +9,7 @@ import time
 from fastapi import HTTPException
 from openai_codex import ApprovalMode, AsyncCodex, ExternalMessage, Sandbox
 
+from common.antigravity import AntigravityError
 from common.agent_history import with_history
 from common.agent_memory import MEMORY_INSTRUCTION
 from common.agent_questions import QUESTION_INSTRUCTION
@@ -240,6 +241,7 @@ async def check(body=None):
             allow_shell=False,
             web_search='disabled',
             cwd=home(),
+            writable=False,
         ) as (current, thread_provider):
             thread = await start_codex_thread(
                 current,
@@ -267,6 +269,9 @@ async def check(body=None):
         return {'ok': True, 'capabilities': caps.to_dict()}
     except HTTPException:
         raise
+    except AntigravityError as exc:
+        status = exc.status_code if exc.status_code in (400, 401, 403, 429, 503) else 502
+        raise HTTPException(status, f'Arrodes: {exc.user_message}') from None
     except TimeoutError:
         raise HTTPException(502, 'Arrodes: проверка подключения превысила время ожидания') from None
     except Exception as exc:
@@ -407,6 +412,7 @@ async def execute(run_id, payload, progress, auth=None, options=None):
                 web_search=web_search_mode,
                 cwd=path,
                 connection_id=current_conn_id,
+                writable=True,
             ) as (current, thread_provider):
                 options = dict(
                     cwd=str(path),

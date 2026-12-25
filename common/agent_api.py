@@ -7,8 +7,19 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from openai import AsyncOpenAI, APIConnectionError, APIStatusError
 
-from common.antigravity import AntigravityError, fetch_live_catalog, test_generation_direct
-from common.codex_harness import cache_provider_models, detect_model_capabilities
+from common.antigravity import (
+    AntigravityError,
+    acp_probe_catalog,
+    acp_test_generation,
+    clear_catalog_cache,
+    cli_auth_status,
+    cli_logout,
+    complete_cli_login,
+    fetch_live_catalog,
+    start_cli_login,
+)
+from common.codex_harness import cache_provider_models, clear_model_capability_cache, detect_model_capabilities
+from common.identity import user_id
 
 
 MODEL_FIRST_DATA_TIMEOUT = 180
@@ -48,12 +59,9 @@ def agent_routes(app, label, *, oauth_client_getter=None):
             auth_mode = 'antigravity'
         if auth_mode == 'antigravity':
             try:
-                catalog = await fetch_live_catalog(
-                    force_refresh=bool(body.get('force_refresh')),
-                    include_internal=body.get('include_internal'),
-                )
+                catalog = await fetch_live_catalog(force_refresh=bool(body.get('force_refresh')))
             except AntigravityError as exc:
-                status = 400 if exc.status_code == 400 else 401 if exc.status_code == 401 else 502
+                status = exc.status_code if exc.status_code in (400, 401, 403, 429, 503) else 502
                 raise HTTPException(status, f'{label}: {exc.user_message}') from None
             if body.get('detailed'):
                 return catalog['models']
@@ -68,28 +76,81 @@ def agent_routes(app, label, *, oauth_client_getter=None):
         cache_provider_models(endpoint, items)
         return sorted({model.id for model in items})
 
+    @app.post('/antigravity/status')
+    async def antigravity_status(body: dict | None = None):
+        data = body or {}
+        try:
+            auth = await cli_auth_status()
+        except AntigravityError as exc:
+            status = exc.status_code if exc.status_code in (400, 401, 403, 429, 503) else 502
+            raise HTTPException(status, exc.user_message) from None
+        if not auth['cli_available'] or not auth['authorized']:
+            return auth
+        if data.get('live') or data.get('force_refresh'):
+            try:
+                catalog = await acp_probe_catalog(force_refresh=bool(data.get('force_refresh')))
+                return {**auth, **catalog, 'catalog_accessible': True}
+            except AntigravityError as exc:
+                return {
+                    **auth,
+                    'authorized': not exc.auth_expired,
+                    'catalog_accessible': False,
+                    'error': exc.user_message,
+                    'auth_expired': exc.auth_expired,
+                    'quota_exceeded': exc.quota_exceeded,
+                }
+        return auth
+
+    @app.post('/antigravity/login/start')
+    async def antigravity_login_start():
+        try:
+            return await start_cli_login()
+        except AntigravityError as exc:
+            status = exc.status_code if exc.status_code in (400, 401, 403, 429, 503, 504) else 502
+            raise HTTPException(status, exc.user_message) from None
+
+    @app.post('/antigravity/login/complete')
+    async def antigravity_login_complete(body: dict):
+        callback_url = str((body or {}).get('callback_url') or '').strip()
+        state = (body or {}).get('state')
+        try:
+            return await complete_cli_login(callback_url, state=str(state) if state else None)
+        except AntigravityError as exc:
+            status = exc.status_code if exc.status_code in (400, 401, 403, 422, 429, 503, 504) else 502
+            raise HTTPException(status, exc.user_message) from None
+
+    @app.post('/antigravity/logout')
+    async def antigravity_logout():
+        try:
+            return await cli_logout()
+        except AntigravityError as exc:
+            status = exc.status_code if exc.status_code in (400, 401, 403, 503) else 502
+            raise HTTPException(status, exc.user_message) from None
+
+    @app.post('/antigravity/cache/clear')
+    async def antigravity_cache_clear():
+        owner = user_id()
+        clear_catalog_cache(owner)
+        clear_model_capability_cache(owner)
+        return {'ok': True}
+
     @app.post('/antigravity/catalog')
     async def antigravity_catalog(body: dict | None = None):
         data = body or {}
         try:
-            return await fetch_live_catalog(
-                force_refresh=bool(data.get('force_refresh')),
-                include_internal=data.get('include_internal'),
-            )
+            return await acp_probe_catalog(force_refresh=bool(data.get('force_refresh')))
         except AntigravityError as exc:
-            status = 400 if exc.status_code == 400 else 401 if exc.status_code == 401 else 502
+            status = exc.status_code if exc.status_code in (400, 401, 403, 429, 503, 504) else 502
             raise HTTPException(status, exc.user_message) from None
 
     @app.post('/antigravity/test-generation')
     async def antigravity_test_generation(body: dict | None = None):
         data = body or {}
         model = str(data.get('model') or '').strip()
-        if not model:
-            raise HTTPException(422, 'Укажите модель для проверки генерации')
         try:
-            return await test_generation_direct(model=model)
+            return await acp_test_generation(model=model)
         except AntigravityError as exc:
-            status = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 502
+            status = exc.status_code if exc.status_code in (400, 401, 403, 404, 429, 503, 504) else 502
             raise HTTPException(status, exc.user_message) from None
 
     @app.post('/capabilities')
@@ -105,7 +166,7 @@ def agent_routes(app, label, *, oauth_client_getter=None):
             base_url = (cfg.get('base_url') or 'https://lenec.tech/v1').strip()
             api_key = (data.get('api_key') or '').strip()
         elif auth_mode == 'antigravity':
-            base_url = (cfg.get('cloudcode_url') or cfg.get('base_url') or '').strip()
+            base_url = 'antigravity-acp'
             api_key = ''
         else:
             base_url = ''

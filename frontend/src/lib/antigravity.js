@@ -1,5 +1,5 @@
 /**
- * Единая нормализация клиентского состояния подключения Google Antigravity
+ * Единая нормализация клиентского состояния подключения Google Antigravity (agy ACP)
  * для AiConnections, AgentSettings, ModelPicker, Integrations и ArrodesWorkspace.
  */
 
@@ -17,31 +17,27 @@ export function normalizeAntigravityState({ data = null, stateQuery = null } = {
   const isPending = Boolean(stateQuery?.isPending) && !hasAnySnapshot;
   const queryError = stateQuery?.error?.message || null;
 
-  const systemEnabled = hasAnySnapshot ? Boolean((status?.system_enabled ?? data?.system_enabled) === true) : false;
-  const systemConfigured = hasAnySnapshot ? Boolean((status?.system_configured ?? data?.system_configured) === true) : false;
-  const oauthClientMismatch = Boolean(status?.oauth_client_mismatch ?? data?.oauth_client_mismatch);
+  const systemEnabled = hasAnySnapshot ? Boolean((status?.system_enabled ?? data?.system_enabled) !== false) : false;
+  const cliAvailable = hasAnySnapshot
+    ? Boolean((status?.cli_available ?? data?.cli_available ?? status?.system_configured ?? data?.system_configured) !== false)
+    : false;
+  const cliVersion = String(status?.cli_version || data?.cli_version || '');
   const hasSession = Boolean(
-    status?.oauth_authorized
-    ?? status?.authorized
-    ?? (!oauthClientMismatch && (data?.configured?.access_token || data?.configured?.refresh_token)),
+    status?.authorized
+    ?? status?.oauth_authorized
+    ?? data?.authorized
+    ?? data?.oauth_authorized,
   );
-  const hasRefreshToken = Boolean(status?.has_refresh_token ?? data?.configured?.refresh_token);
-  const tokenExpired = Boolean(status?.token_expired);
   const catalogAccessible = Boolean(status ? status.catalog_accessible : data?.catalog_accessible);
-  const configStale = Boolean(status?.config_stale ?? data?.config_stale);
   const generationVerified = Boolean(status ? status.generation_verified : data?.generation_verified);
   const verifiedModel = status?.generation_verified_model || data?.generation_verified_model || '';
   const verifiedAt = status?.generation_verified_at || data?.generation_verified_at || null;
-  const includeInternal = Boolean(status?.include_internal ?? data?.include_internal);
-  const connectionId = String(status?.connection_id ?? (!oauthClientMismatch ? (data?.connection_id || '') : ''));
-  const configVersion = status?.config_version ?? data?.config_version ?? null;
-  const accountEmail = status?.account_email || data?.account_email || '';
-  const accountName = status?.account_name || data?.account_name || '';
-  const projectId = status?.project_id || data?.discovered_project_id || '';
-  const tier = status?.subscription_tier || data?.subscription_tier || '';
+  const connectionId = String(status?.connection_id ?? data?.connection_id ?? '');
+  const defaultModel = String(status?.default_model || data?.default_model || '');
+  const tier = String(status?.subscription_tier || data?.subscription_tier || '');
   const models = Array.isArray(status?.models)
     ? status.models
-    : (Array.isArray(data?.cached_models) && !oauthClientMismatch ? data.cached_models : []);
+    : (Array.isArray(data?.cached_models) ? data.cached_models : []);
 
   const oauthError = status?.oauth_error || null;
   const transportError = status?.transport_error || queryError || null;
@@ -49,10 +45,6 @@ export function normalizeAntigravityState({ data = null, stateQuery = null } = {
   const serverError = (!oauthError && !transportError && !quotaError)
     ? (status?.error || data?.last_error || null)
     : null;
-  const refreshWarning = status?.refresh_warning
-    || (hasSession && !hasRefreshToken
-      ? 'Google не выдал refresh_token — автоматическое обновление токена недоступно; после истечения потребуется повторный вход.'
-      : null);
 
   let phase = 'loading';
   let badgeVariant = 'outline';
@@ -66,14 +58,10 @@ export function normalizeAntigravityState({ data = null, stateQuery = null } = {
     phase = 'disabled';
     badgeVariant = 'warning';
     badgeText = 'Отключён админом';
-  } else if (!systemConfigured) {
-    phase = 'unconfigured';
+  } else if (!cliAvailable) {
+    phase = 'cli_missing';
     badgeVariant = 'warning';
-    badgeText = 'Не настроен админом';
-  } else if (oauthClientMismatch) {
-    phase = 'oauth_mismatch';
-    badgeVariant = 'warning';
-    badgeText = 'Требуется переподключение';
+    badgeText = 'Нужна пересборка';
   } else if (!hasSession) {
     phase = 'disconnected';
     badgeVariant = 'outline';
@@ -85,11 +73,7 @@ export function normalizeAntigravityState({ data = null, stateQuery = null } = {
   } else if (oauthError) {
     phase = 'oauth_error';
     badgeVariant = 'warning';
-    badgeText = 'Ошибка OAuth';
-  } else if (tokenExpired && !hasRefreshToken) {
-    phase = 'token_expired';
-    badgeVariant = 'warning';
-    badgeText = 'Токен истёк';
+    badgeText = 'Требуется вход';
   } else if (transportError) {
     phase = 'transport_error';
     badgeVariant = 'warning';
@@ -97,39 +81,33 @@ export function normalizeAntigravityState({ data = null, stateQuery = null } = {
   } else if (quotaError) {
     phase = 'quota_error';
     badgeVariant = 'warning';
-    badgeText = 'Ошибка квоты';
-  } else if (configStale) {
-    phase = 'config_stale';
-    badgeVariant = 'warning';
-    badgeText = 'Требуется перепроверка';
-  } else if (!catalogAccessible) {
-    phase = 'catalog_unavailable';
-    badgeVariant = 'warning';
-    badgeText = 'Нет доступа к каталогу';
+    badgeText = 'Лимит квоты';
   } else if (generationVerified) {
     phase = 'verified';
     badgeVariant = 'success';
-    badgeText = 'Подтверждён';
-  } else {
+    badgeText = 'Подтверждён (ACP)';
+  } else if (catalogAccessible) {
     phase = 'catalog_ok';
+    badgeVariant = 'success';
+    badgeText = 'Подключён (ACP)';
+  } else {
+    phase = 'connected';
     badgeVariant = 'outline';
-    badgeText = 'Каталог доступен';
+    badgeText = 'Вход выполнен';
   }
 
   const canUseCatalog = Boolean(
     hasAnySnapshot
     && !isPending
     && systemEnabled
-    && systemConfigured
+    && cliAvailable
     && hasSession
-    && !oauthClientMismatch
-    && !oauthError
-    && !(tokenExpired && !hasRefreshToken),
+    && !oauthError,
   );
 
   const canRunAgent = Boolean(
     canUseCatalog
-    && catalogAccessible
+    && !transportError
     && !quotaError,
   );
 
@@ -140,33 +118,25 @@ export function normalizeAntigravityState({ data = null, stateQuery = null } = {
     isLoading: isPending || Boolean(isFetching && !status && hasSession),
     hasSnapshot: hasAnySnapshot,
     systemEnabled,
-    systemConfigured,
-    oauthAuthorized: hasSession && !oauthClientMismatch,
-    oauthClientMismatch,
-    hasRefreshToken,
-    tokenExpired,
+    systemConfigured: cliAvailable,
+    cliAvailable,
+    cliVersion,
+    oauthAuthorized: hasSession,
     catalogAccessible,
-    configStale,
     generationVerified,
     verifiedModel,
     verifiedAt,
-    includeInternal,
     connectionId,
-    configVersion,
-    accountEmail,
-    accountName,
-    projectId,
+    defaultModel,
     tier,
     models,
     checkedAt: status?.checked_at || data?.catalog_checked_at || null,
-    tokenExpiresAt: status?.token_expires_at || null,
     lastSuccess: status?.last_success || data?.last_success || null,
     oauthError,
     transportError,
     quotaError,
     serverError,
     primaryError,
-    refreshWarning,
     badgeVariant,
     badgeText,
     canUseCatalog,
@@ -180,41 +150,29 @@ export function getModelAvailability(models, modelId, { catalogLoaded = false, g
     return {
       selected: false,
       knownInCatalog: false,
-      available: false,
-      quotaKnown: false,
-      remainingPercent: null,
-      resetText: null,
-      generationVerifiedForModel: false,
+      available: true,
+      generationVerifiedForModel: Boolean(generationVerified),
       warning: null,
+      meta: null,
     };
   }
   const list = Array.isArray(models) ? models : [];
   const found = list.find((m) => m && m.id === target) || null;
-  const quotaKnown = Boolean(found && found.remaining_percent != null);
-  const remainingPercent = quotaKnown ? found.remaining_percent : null;
-  const resetText = found?.reset_time ? formatSafeDateTime(found.reset_time) : null;
   const knownInCatalog = Boolean(found);
-  const available = Boolean(found && found.available !== false && (remainingPercent == null || remainingPercent > 0));
+  const available = found ? found.available !== false : true;
   const generationVerifiedForModel = Boolean(generationVerified && (!verifiedModel || verifiedModel === target));
 
   let warning = null;
-  if (found) {
-    if (found.available === false || remainingPercent === 0) {
-      warning = resetText
-        ? `Модель «${target}» сейчас недоступна или квота исчерпана (сброс: ${resetText}).`
-        : `Модель «${target}» сейчас недоступна или квота исчерпана.`;
-    }
-  } else if (catalogLoaded) {
-    warning = `Модель «${target}» отсутствует в загруженном каталоге Cloud Code: доступность и квота не подтверждены.`;
+  if (found && found.available === false) {
+    warning = `Модель «${target}» сейчас недоступна в вашем аккаунте Antigravity.`;
+  } else if (!found && catalogLoaded) {
+    warning = `Модель «${target}» не найдена в списке моделей agy ACP — будет использована модель по умолчанию или указанный ID.`;
   }
 
   return {
     selected: true,
     knownInCatalog,
     available,
-    quotaKnown,
-    remainingPercent,
-    resetText,
     generationVerifiedForModel,
     warning,
     meta: found,

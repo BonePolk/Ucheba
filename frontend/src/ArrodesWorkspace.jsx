@@ -225,10 +225,10 @@ export default function ArrodesWorkspace({ task: fixedTask = null, features = {}
     queryKey: [
       'integrations',
       'antigravity',
-      Boolean(integrations.data?.antigravity?.system_enabled === true),
-      Boolean(integrations.data?.antigravity?.system_configured === true),
-      integrations.data?.antigravity?.config_version ?? null,
+      Boolean(integrations.data?.antigravity?.system_enabled !== false),
+      Boolean(integrations.data?.antigravity?.cli_available !== false),
       integrations.data?.antigravity?.connection_id || '',
+      Boolean(integrations.data?.antigravity?.authorized),
     ],
     queryFn: () => request('/integrations/antigravity/status'),
     enabled: features.arrodes !== false && authMode === 'antigravity',
@@ -237,7 +237,7 @@ export default function ArrodesWorkspace({ task: fixedTask = null, features = {}
   const agState = normalizeAntigravityState({ data: integrations.data?.antigravity, stateQuery: antigravityState });
   const modelConfigured = Boolean((integrations.data?.arrodes?.model || '').trim());
   const apiKeyReady = Boolean(integrations.data?.ai_provider?.configured?.api_key && modelConfigured);
-  const antigravityReady = Boolean(agState.canRunAgent && modelConfigured);
+  const antigravityReady = Boolean(agState.canRunAgent);
   const oauthReady = Boolean(arrodesStatus.data?.authorized);
   const authReady = authMode === 'api_key' ? apiKeyReady : authMode === 'antigravity' ? antigravityReady : oauthReady;
   const notAuthorized = authMode === 'api_key'
@@ -321,7 +321,7 @@ export default function ArrodesWorkspace({ task: fixedTask = null, features = {}
             {authMode === 'api_key'
               ? 'Сохраните API-ключ и модель Arrodes в настройках агентов.'
               : authMode === 'antigravity'
-                ? (agState.primaryError || (!modelConfigured ? 'Выберите модель Arrodes в настройках агентов.' : 'Выполните вход Google Antigravity и проверьте доступ к каталогу в настройках агентов.'))
+                ? (agState.primaryError || 'Выполните вход Google Antigravity (ACP) в разделе «Подключения AI».')
                 : 'Нужна авторизация OpenAI OAuth в настройках агентов.'}
           </Notice>
         )}

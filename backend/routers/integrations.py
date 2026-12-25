@@ -88,7 +88,6 @@ async def agent_models(name: Literal['monocle', 'ameba', 'straus', 'arrodes'], r
                 'auth_mode': 'antigravity',
                 'detailed': bool(body.get('detailed')),
                 'force_refresh': bool(body.get('force_refresh')),
-                **({'include_internal': bool(body['include_internal'])} if 'include_internal' in body else {}),
             },
             timeout=45,
         )
@@ -143,11 +142,7 @@ class AntigravityLoginComplete(BaseModel):
 
 
 class AntigravityTestGeneration(BaseModel):
-    model: str = Field(min_length=1, max_length=200)
-
-
-class AntigravityPreferences(BaseModel):
-    include_internal: bool = False
+    model: str = Field(default='', max_length=200)
 
 
 @router.get('/antigravity/status')
@@ -157,9 +152,9 @@ async def antigravity_status(live: bool = False):
 
 
 @router.post('/antigravity/login/start')
-def antigravity_login_start():
+async def antigravity_login_start():
     check_any_agent_feature()
-    return antigravity.start_login()
+    return await antigravity.start_login()
 
 
 @router.post('/antigravity/login/complete')
@@ -175,16 +170,9 @@ async def antigravity_refresh():
 
 
 @router.post('/antigravity/test-generation')
-async def antigravity_test_generation(body: AntigravityTestGeneration):
+async def antigravity_test_generation(body: AntigravityTestGeneration | None = None):
     check_any_agent_feature()
-    return await antigravity.test_generation(body.model)
-
-
-@router.patch('/antigravity/preferences')
-def antigravity_preferences(body: AntigravityPreferences):
-    check_any_agent_feature()
-    save_settings('antigravity', config={'include_internal': body.include_internal})
-    return {'ok': True, 'include_internal': body.include_internal}
+    return await antigravity.test_generation((body.model if body else ''))
 
 
 @router.patch('/antigravity')
@@ -199,13 +187,10 @@ async def antigravity_logout():
 
 
 @router.get('/antigravity/models')
-async def antigravity_models(include_internal: bool | None = None):
+async def antigravity_models():
     check_any_agent_feature()
     service = _pick_agent_service()
-    payload = {'force_refresh': False}
-    if include_internal is not None:
-        payload['include_internal'] = include_internal
-    return await provider_call('antigravity', call(service, '/antigravity/catalog', payload, timeout=45))
+    return await provider_call('antigravity', call(service, '/antigravity/catalog', {'force_refresh': False}, timeout=45))
 
 
 def _parse_context_window(value):
@@ -260,9 +245,7 @@ async def agent_capabilities(
         effective['base_url'] = provider_cfg['base_url']
         api_key = (provider_secrets.get('api_key') or '').strip()
     elif auth_mode == 'antigravity':
-        g_cfg = antigravity.read_global_config()
-        effective['base_url'] = g_cfg['cloudcode_url']
-        effective['cloudcode_url'] = g_cfg['cloudcode_url']
+        effective['base_url'] = 'antigravity-acp'
     target = 'arrodes' if auth_mode == 'oauth' else name
     try:
         return await call(target, '/capabilities', {'config': effective, 'api_key': api_key}, timeout=10)
@@ -593,7 +576,7 @@ class BaseAgentConfig(BaseModel):
             self.auth_mode = 'antigravity'
         self.model = self.model.strip()
         self.custom_instructions = self.custom_instructions.strip()
-        if self.auth_mode in ('api_key', 'antigravity') and getattr(self, 'enabled', False) and not self.model:
+        if self.auth_mode == 'api_key' and getattr(self, 'enabled', False) and not self.model:
             raise ValueError('model')
         return self
 
@@ -660,22 +643,15 @@ async def settings():
     pub = public_settings()
     g_ag = antigravity.read_global_config()
     ag_pub = pub['antigravity']
-    ag_has_session = bool(ag_pub.get('configured', {}).get('access_token') or ag_pub.get('configured', {}).get('refresh_token'))
-    stored_cid = str(ag_pub.get('oauth_client_id') or '').strip()
-    oauth_mismatch = bool(ag_has_session and stored_cid and stored_cid != g_ag['client_id'])
-    cat_ver = ag_pub.get('catalog_config_version')
-    gen_ver = ag_pub.get('config_version_at_verify')
-    catalog_stale = bool(ag_has_session and ag_pub.get('catalog_accessible') and cat_ver not in (None, g_ag['config_version']))
-    gen_stale = bool(ag_has_session and ag_pub.get('generation_verified') and gen_ver != g_ag['config_version'])
+    ag_auth = bool(ag_pub.get('authorized'))
+    cli_ok = bool(ag_pub.get('cli_available', True))
     pub['antigravity'] = {
         **ag_pub,
+        'mode': 'acp',
         'system_enabled': bool(g_ag['enabled']),
-        'system_configured': bool(g_ag['configured']),
-        'config_version': g_ag['config_version'],
-        'oauth_client_mismatch': oauth_mismatch,
-        'config_stale': bool(oauth_mismatch or catalog_stale or gen_stale),
-        'catalog_accessible': bool(ag_pub.get('catalog_accessible')) and not catalog_stale and not oauth_mismatch,
-        'generation_verified': bool(ag_pub.get('generation_verified')) and not gen_stale and not oauth_mismatch,
+        'system_configured': cli_ok,
+        'oauth_authorized': ag_auth,
+        'authorized': ag_auth,
     }
     return {**pub, 'telegram_connected': state['connected'], 'analyzing': state['analyzing']}
 

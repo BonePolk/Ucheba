@@ -4,7 +4,7 @@ import { request } from './api';
 import { Button } from '@/components/ui/button';
 import { Field, Input } from '@/components/ui/input';
 import { Combobox } from '@/components/ui/select';
-import { formatSafeDateTime, getModelAvailability } from '@/lib/antigravity';
+import { getModelAvailability } from '@/lib/antigravity';
 
 function normalizeModelOption(item) {
   if (typeof item === 'string') {
@@ -14,7 +14,6 @@ function normalizeModelOption(item) {
   if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()) {
     const id = item.id.trim();
     const parts = [item.name && item.name !== id ? `${item.name} (${id})` : id];
-    if (item.remaining_percent != null) parts.push(`${item.remaining_percent}%`);
     if (item.available === false) parts.push('недоступна');
     return { value: id, label: parts.join(' · '), meta: item };
   }
@@ -121,7 +120,7 @@ export default function ModelPicker({
     [isAntigravity, rawCatalogModels, value, loaded],
   );
   const selectedMeta = modelAvailability?.meta ?? null;
-  const resetText = selectedMeta?.reset_time ? formatSafeDateTime(selectedMeta.reset_time) : null;
+  const allowEmpty = isOauth || isAntigravity;
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -134,16 +133,16 @@ export default function ModelPicker({
           <Combobox
             value={value || null}
             options={options}
-            clearable={isOauth}
+            clearable={allowEmpty}
             allowFreeText
-            placeholder={isOauth ? 'По умолчанию' : 'Выберите модель…'}
+            placeholder={allowEmpty ? 'По умолчанию' : 'Выберите модель…'}
             searchPlaceholder="Поиск модели…"
             emptyText={loading ? 'Загрузка…' : 'Моделей нет — введите ID вручную'}
             onOpen={() => {
               if (canLoad && !loaded && !loading) load();
             }}
             onChange={(model) => {
-              if (isOauth || model) onChange(model || '');
+              if (allowEmpty || model) onChange(model || '');
             }}
           />
         </Field>
@@ -151,13 +150,8 @@ export default function ModelPicker({
       {isAntigravity && selectedMeta && (
         <div className="text-[11px] text-[#929292] flex flex-wrap gap-x-3 gap-y-0.5">
           <span>{selectedMeta.available === false ? 'Статус: недоступна' : 'Статус: доступна'}</span>
-          <span>
-            {selectedMeta.remaining_percent != null
-              ? `Квота: ${selectedMeta.remaining_percent}%`
-              : 'Квота неизвестна'}
-          </span>
-          {resetText && (
-            <span>Сброс: {resetText}</span>
+          {selectedMeta.context_window > 0 && (
+            <span>Контекст: {Number(selectedMeta.context_window).toLocaleString('ru-RU')}</span>
           )}
         </div>
       )}

@@ -77,26 +77,18 @@ function IntegrationForms({ data, features }) {
   });
 
   const antigravityShouldPoll = Boolean(
-    data.antigravity?.system_enabled === true
-    && data.antigravity?.system_configured === true
-    && !data.antigravity?.oauth_client_mismatch
-    && (
-      data.antigravity?.configured?.access_token
-      || data.antigravity?.configured?.refresh_token
-      || data.antigravity?.account_email
-    ),
+    data.antigravity?.system_enabled !== false
+    && data.antigravity?.cli_available !== false
+    && data.antigravity?.authorized,
   );
   const antigravityState = useQuery({
     queryKey: [
       'integrations',
       'antigravity',
-      Boolean(data.antigravity?.system_enabled === true),
-      Boolean(data.antigravity?.system_configured === true),
-      data.antigravity?.config_version ?? null,
+      Boolean(data.antigravity?.system_enabled !== false),
+      Boolean(data.antigravity?.cli_available !== false),
       data.antigravity?.connection_id || '',
-      Boolean(data.antigravity?.configured?.access_token),
-      Boolean(data.antigravity?.configured?.refresh_token),
-      data.antigravity?.account_email || '',
+      Boolean(data.antigravity?.authorized),
     ],
     enabled: anyAgentEnabled,
     queryFn: () => request(`/integrations/antigravity/status${antigravityShouldPoll ? '?live=true' : ''}`),
